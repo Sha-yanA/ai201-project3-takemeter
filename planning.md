@@ -120,8 +120,8 @@ All four labels are mutually exclusive. A post belongs to exactly one. At least 
 
 ### Data Collection Plan
 
-**Source:** r/leagueoflegends on Reddit. Posts and top-level comments collected via PRAW (Python Reddit API Wrapper) using a registered script-type app (free tier is sufficient for ~500 candidate pulls). Three filters applied to every pull before annotation:
-- `submission.is_self = True` to exclude image and video posts (tier lists, clips) that have no usable text body
+**Source:** r/leagueoflegends on Reddit. Posts collected via Arctic Shift (a public Reddit archive) using a `requests` script with a custom `User-Agent` header - no credentials required. Three filters applied to every pull before annotation:
+- `is_self: true` in the JSON response to exclude image and video posts (tier lists, clips) that have no usable text body
 - Minimum 150 characters to remove one-liners that lack enough signal to train on
 - Deduplication by `source_url` to handle overlap between flair and sort pulls
 
@@ -191,5 +191,83 @@ I'll give Claude the four label definitions and all five edge case rules from th
 **Annotation assistance:**
 I'll use Groq's `llama-3.3-70b-versatile` to pre-label a batch of ~60 examples (roughly 30% of the dataset) before reviewing them myself. The prompt will include all four label definitions and all five edge case rules verbatim. I'll track which examples were pre-labeled in a `prelabeled` column in the CSV (values: `yes`/`no`). I'll review every pre-labeled example and override where I disagree - the model's label is a starting point, not a final answer. This will be disclosed in the AI usage section of the README.
 
+**Annotation assistance (executed):**
+The optional LLM pre-labeling workflow was used. Groq's `llama-3.3-70b-versatile` was given all four label definitions and all five edge case rules verbatim (via `prelabel.py`) and asked to assign one label per post to the first 60 unlabeled candidates. Every pre-labeled example was then reviewed and corrected where needed; the model's label was a starting point, not a final answer. Examples processed this way are marked `prelabeled: yes` in `candidates.csv`. This is disclosed here and will be noted in the AI usage section of the README.
+
 **Failure analysis:**
 After generating test set predictions from the fine-tuned model, I'll give Claude the full list of wrong predictions (input text, true label, predicted label) and ask it to identify systematic patterns - e.g., "the model consistently predicts `hot_take` when the post contains the word 'Riot' even if it cites data" or "short posts are disproportionately labeled `reaction` regardless of content." I'll verify any identified pattern myself by filtering the error list manually before including it in the evaluation report.
+
+---
+
+## Milestone 3: Dataset Collection and Annotation
+
+### Data Collection (Executed)
+
+**Phase 1 - initial pull (collect.py):** Three flair-targeted pulls from Arctic Shift using `sort=desc` (most recent posts): `Educational` for advice candidates, `Esports` for reaction candidates, `Discussion` for analysis and hot_take candidates. Collected 300 posts after dedup and text-length filtering. After full annotation the distribution was heavily skewed: reaction 124, advice 106, hot_take 46, analysis 24. The `controversial` sort and keyword search supplements from the original plan were not available; Arctic Shift only supports `asc`/`desc` chronological sorts and does not expose a keyword search parameter.
+
+**Phase 2 - gap fill (collect2.py):** Pulled an additional 250 Discussion posts from a one-month-earlier time window (before May 24, 2026) to avoid overlapping the Phase 1 batch. Pre-labeled with `llama-3.1-8b-instant` via `prelabel_remaining.py`. Distribution of the new batch: analysis 52, hot_take 61, reaction 78, advice 59. This confirmed the Discussion flair does contain sufficient analysis and hot_take signal - the Phase 1 shortfall was a volume problem, not a flair problem.
+
+**Final selection (merge_new_rows.py):** Stratified sampling across the combined pool (550 total posts). Kept all needed analysis and hot_take rows; trimmed surplus reaction and advice by random sample (seed 42). Final dataset: 200 rows.
+
+| Label | Count | % |
+|---|---|---|
+| `analysis` | 50 | 25.0% |
+| `hot_take` | 70 | 35.0% |
+| `reaction` | 50 | 25.0% |
+| `advice` | 30 | 15.0% |
+
+---
+
+### Hard Annotation Cases
+
+Five posts that required explicit application of the edge case rules. Each was genuinely ambiguous between two labels before the decision rule resolved it.
+
+---
+
+**Case 1 - event-triggered post with a timeless claim (`hot_take` vs. `reaction`)**
+
+> "I think we can all agree, T1 right now are an incredibly strong team... So why in the fuck is T1 in playins again?"
+
+The post was clearly triggered by a specific seeding announcement, which pulls toward `reaction`. Primary-claim test: strip the event reference. The remaining argument - that Riot systematically refuses to seed LCK/LPL teams appropriately and it destroys competitive integrity - is a timeless, assertive judgment that would make the same sense any week. Labeled **`hot_take`**.
+
+Rule applied: edge case 2. If the core claim survives stripping the event, label based on the claim, not the trigger.
+
+---
+
+**Case 2 - structured recap with no verifiable stats (`reaction` vs. `analysis`)**
+
+> Long post recapping EMEA Masters Spring Finals (Solary vs Gallion), with detailed breakdown of the bracket, match results, and regional performance history, framed as frustration about the tournament's low visibility.
+
+The post has structural breadth that looks like analysis: bracket history, regional comparisons, match results. But no specific verifiable stats appear anywhere (no win rates, pick rates, or numbers at all), and the post would not stand on its own one week later without knowing which finals it describes. Labeled **`reaction`**.
+
+Rule applied: edge case 3 shelf-life test. Structure alone does not make a post `analysis`; the argument must survive removal of the triggering event.
+
+---
+
+**Case 3 - "with some stats" but no cited numbers (`analysis` vs. `hot_take`)**
+
+> "Vulcan denier here with some stats... he's been surrounded by talent his entire career... good player but not one who elevates teammates."
+
+The author explicitly frames the post as stat-backed and does reference multi-org performance context across several seasons. But no specific numbers are cited - no win rates, no KDA figures, nothing checkable on op.gg or Leaguepedia. The argument rests on structured reasoning about org history, not on data. This is edge case 1 at the boundary: the "stats" framing is present but the stats themselves are not. Labeled **`analysis`** because the specificity and structure of the player-comparison reasoning crosses the threshold even without hard numbers - but this is a genuine judgment call.
+
+Rule applied: edge case 1, applied loosely. A post that reasons structurally across specific career-spanning evidence sits closer to `analysis` than a post that just asserts a claim confidently.
+
+---
+
+**Case 4 - curious question with analytical structure (`advice` vs. `analysis`)**
+
+> "This isn't a post about whether execution indicators should be in the game, but... why does Riot choose to add this to some things but not others?"
+
+The post walks through multiple examples of Riot's inconsistency in applying execution indicators, which gives it analytical structure. But the author's intent is to understand the design logic, not to argue a position. The reader is expected to walk away with new information, not to be convinced of a claim. Labeled **`advice`** (genuine information-seeking).
+
+Rule applied: edge case 5. The distinguishing question: is the reader supposed to know something actionable, or be convinced of something? Information-seeking with no opinion position = `advice`.
+
+---
+
+**Case 5 - structured multi-cause argument with no cited data (`hot_take` vs. `analysis`)**
+
+> "Toplane in high elo has been in one of the worst states it has ever been partly due to the game being very heavily dependent on ADC scaling, objective damage... and the lane being very counterpick heavy."
+
+This post makes a clearly structured, multi-cause argument with specific reasoning: ADC scaling dependence, objective damage meta, counterpick pressure, named champion examples. It reads like `analysis`. But not one specific verifiable stat appears - no win rates, no pick rates, no op.gg or u.gg figures. Per edge case 1, structure without data is still a confident assertion. Labeled **`hot_take`**.
+
+Rule applied: edge case 1. If no specific verifiable stat is cited, label `hot_take` regardless of how organized the argument sounds. Structured opinion is still opinion.
