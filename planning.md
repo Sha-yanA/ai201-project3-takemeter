@@ -271,3 +271,65 @@ Rule applied: edge case 5. The distinguishing question: is the reader supposed t
 This post makes a clearly structured, multi-cause argument with specific reasoning: ADC scaling dependence, objective damage meta, counterpick pressure, named champion examples. It reads like `analysis`. But not one specific verifiable stat appears - no win rates, no pick rates, no op.gg or u.gg figures. Per edge case 1, structure without data is still a confident assertion. Labeled **`hot_take`**.
 
 Rule applied: edge case 1. If no specific verifiable stat is cited, label `hot_take` regardless of how organized the argument sounds. Structured opinion is still opinion.
+
+---
+
+## Milestone 4: Baseline and Fine-Tuning
+
+### Baseline (llama-3.3-70b-versatile, zero-shot)
+
+Prompt included all four label definitions, all five edge case decision rules, one concrete example per label, and an explicit instruction to output only the label name. All 30/30 test responses were parseable.
+
+| Label | Precision | Recall | F1 | Support |
+|---|---|---|---|---|
+| analysis | 1.00 | 0.62 | 0.77 | 8 |
+| hot_take | 0.82 | 0.90 | 0.86 | 10 |
+| reaction | 0.71 | 0.62 | 0.67 | 8 |
+| advice | 0.43 | 0.75 | 0.55 | 4 |
+| macro avg | 0.74 | 0.72 | 0.71 | 30 |
+
+Overall accuracy: **0.733**
+
+Where the baseline struggled: `analysis` recall (0.62) and `reaction` recall (0.62): both missed ~3 posts each, likely mislabeled as `hot_take`. `advice` precision (0.43): model over-predicted advice on question-phrased posts that were actually `hot_take`.
+
+---
+
+### Fine-Tuning (distilbert-base-uncased)
+
+**Dataset:** 140 train / 30 val / 30 test, stratified 70/15/15.
+
+**Hyperparameter iterations:**
+
+| Run | Epochs | LR | Warmup | Weight decay | Best val acc | Test acc | Notes |
+|---|---|---|---|---|---|---|---|
+| 1 | 3 | 2e-5 | 50 steps | 0.01 | 0.37 | 0.37 | warmup_steps (50) > total steps (27); model never trained at full LR |
+| 2 | 10 | 2e-5 | 10 steps | 0.01 | 0.63 | 0.57 | improved after fixing warmup; slight overfitting |
+| 3 | 20 | 3e-5 | 10 steps | 0.01 | 0.67 | 0.53 | severe overfitting; training loss to 0.01, val loss rising from epoch 2 |
+| 4 | 10 | 2e-5 | 20 steps | 0.10 | 0.63 | 0.567 | stronger regularization; best final run |
+
+**Final results (run 4, best checkpoint by val accuracy):**
+
+| Label | Precision | Recall | F1 | Support |
+|---|---|---|---|---|
+| analysis | 1.00 | 0.50 | 0.67 | 8 |
+| hot_take | 0.64 | 0.70 | 0.67 | 10 |
+| reaction | 0.44 | 0.50 | 0.47 | 8 |
+| advice | 0.33 | 0.50 | 0.40 | 4 |
+| macro avg | 0.60 | 0.55 | 0.55 | 30 |
+
+Overall accuracy: **0.567**; fails both success criteria (macro F1 >= 0.70 and +0.05 over baseline).
+
+**Confusion matrix (rows = true, columns = predicted):**
+
+|  | analysis | hot_take | reaction | advice |
+|---|---|---|---|---|
+| analysis | 4 | 0 | 3 | 1 |
+| hot_take | 0 | 7 | 2 | 1 |
+| reaction | 0 | 2 | 4 | 2 |
+| advice | 0 | 2 | 0 | 2 |
+
+**Root cause analysis:**
+
+The predicted failure mode (analysis confused with hot_take) did not occur; zero analysis/hot_take cross-confusions. The actual failure was analysis confused with reaction (3 cases) and hot_take confused with reaction (2 cases). The model learned that named entity references (tournament names, patch numbers, player names) signal `reaction`, regardless of whether the post makes a durable argument. This is a surface-pattern problem: DistilBERT cannot learn "does this argument survive removal of the triggering event" from 140 training examples.
+
+The `advice` class was severely underfit with only 21 training examples (15% of 140). Precision 0.33 and recall 0.50 confirm the model had insufficient signal to reliably distinguish advice from complaint-phrased hot takes.
